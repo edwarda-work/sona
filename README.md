@@ -1,17 +1,58 @@
-# Sona microphone noise cancellation
+# Sona
 
-Sona filters the user's microphone during browser calls and meetings on the sites listed in `src/manifest.json`, including the current call platform and Google Meet. Incoming playback is not intercepted or processed. Audio stays on the user's computer. Desktop meeting apps are outside this extension's scope.
+Sona is a Chrome extension for Fido agents. On the call sites listed in `src/manifest.json` (the agent call platform and Google Meet), it:
+
+- **Noise cancellation**: filters the agent's microphone with RNNoise and a headset voice gate (on by default).
+- **Clearer customer audio (beta)**: filters the caller's voice before the agent hears it (off by default).
+- **Auto-close call popup**: closes the XCALLY customer popup tab when a call ends (on by default).
+
+All audio is processed locally in the browser. Sona sends nothing over the network and stores no audio, transcripts or customer data. See [docs/privacy.md](docs/privacy.md).
+
+## Layout
+
+```
+src/
+  manifest.json
+  background/service-worker.js   per-tab status store (chrome.storage.session)
+  content/
+    isolated/bridge.js           the only page script with chrome.* access; validates everything from the page
+    main/                        runs in the call site's own JavaScript world
+      audio-runtime.js           shared RNNoise loading, worklet setup and health checks
+      voice-filter.js            rumble filter, customer leveller, peak limiter
+      outgoing-audio.js          agent microphone pipeline
+      incoming-audio.js          customer audio pipeline (beta)
+      xcally-popup-closer.js     closes the customer popup when a call ends
+  popup/                         settings and status UI
+  shared/                        settings defaults and status phases, used by bridge, worker and popup
+  worklet/voice-gate.js          Sona's own AudioWorklet code
+  vendor/rnnoise/                third-party code only (see vendor/rnnoise/README.md)
+tests/
+  unit/                          node:test suites, run by CI
+  browser/                       Chrome smoke tests with fake devices
+  helpers/                       shared test helpers
+```
+
+`build.mjs` copies `src/` to `dist/` and fails if the manifest references a missing file, if the content scripts and audio assets cover different sites, if a new permission appears, or if the `package.json` and manifest versions differ.
 
 ## Build and install
 
-Run `npm run build` in this folder. In `chrome://extensions`, remove or disable the older Sona extension. Enable Developer mode, choose **Load unpacked**, and select this folder's `dist` directory. Reload the call or meeting tab. There is one switch in the popup, **Noise cancellation**. The switch can be changed during an active call.
+Use Node 24 (`nvm use 24`). The Freshworks FDK installs an Intel-only `node` early on `PATH`, which fails on Apple Silicon with "Bad CPU type".
 
-The call site requests microphone permission; Sona does not request it during installation. When filtering is enabled, the call starts with the original microphone, then switches to the filtered track when the local RNNoise processor is ready. If processing fails, Sona restores the original microphone and requests browser noise suppression where supported. The popup shows whether Sona is ready, starting, filtering, using the original microphone after a failure, or off. Status is stored only for the current browser tab and contains no audio.
+```
+npm test
+npm run build
+```
+
+In `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select `dist/`. Reload any open call or meeting tabs.
+
+The call site asks for microphone permission. Sona does not. A call starts on the original microphone and switches to the filtered track once RNNoise is ready. If processing fails, Sona restores the original microphone and asks the browser for its own noise suppression.
 
 ## Verification
 
-Run `npm test` for microphone lifecycle tests. The optional browser test is `python3 tests/browser-audio.py /path/to/chrome`; it needs Python's `websockets` package and runs a fake-microphone call for one minute plus ten repeated calls. It checks that customer playback remains untouched and audio contexts close.
+- `npm test` runs the unit tests for microphone and customer-audio lifecycles, status, the voice gate and popup auto-close.
+- `python3 tests/browser/outgoing-audio.py "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` runs a one-minute fake-microphone call and ten repeated calls. It checks that customer playback is untouched and that audio contexts close. It needs Python's `websockets` package.
+- `python3 tests/browser/incoming-audio.py <chrome>` runs a loopback call with synthesized speech. It checks that the customer is audible at once, that playback switches to the processed stream and keeps a usable level, that toggling the setting restores the original, and that contexts close.
 
-The beta **Clearer customer audio** setting has its own smoke test: `python3 tests/browser-incoming.py /path/to/chrome`. It runs a loopback call with synthesized speech (macOS `say`, falling back to Chrome's beep tone elsewhere) and checks that the customer is audible immediately, playback switches to the processed stream, speech keeps a usable level, toggling the setting restores the original, and all audio contexts close.
+In DevTools on a call tab (select the call's frame first), `SonaOutgoing.diagnose()` and `SonaIncoming.diagnose()` show what each sender and media element is carrying.
 
-Before team rollout, test with agents for a full shift on the actual call platform and with users in long and repeated Google Meet meetings. Confirm that others hear speech clearly and check mute, hold, headset changes, and switching Sona on and off during a call.
+Before team rollout, pilot with agents for a full shift on the call platform and in long, repeated Google Meet meetings. Check mute, hold, headset changes, and switching Sona on and off mid-call.

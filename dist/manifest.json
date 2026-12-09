@@ -3,8 +3,13 @@
   "name": "Sona",
   "version": "0.4.0",
   "description": "Removes background noise from the agent microphone during browser calls.",
-  "permissions": ["storage"],
-  "background": { "service_worker": "background.js" },
+  "minimum_chrome_version": "111",
+  "permissions": [
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -12,7 +17,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_popup": "popup.html",
+    "default_popup": "popup/popup.html",
     "default_title": "Sona microphone noise cancellation"
   },
   "content_scripts": [
@@ -25,7 +30,13 @@
         "https://*.freshworks.com/*",
         "https://meet.google.com/*"
       ],
-      "js": ["noise-voice-filter.js", "noise-suppression.js", "xcally-popup-closer.js", "incoming-audio.js"],
+      "js": [
+        "content/main/audio-runtime.js",
+        "content/main/voice-filter.js",
+        "content/main/outgoing-audio.js",
+        "content/main/xcally-popup-closer.js",
+        "content/main/incoming-audio.js"
+      ],
       "run_at": "document_start",
       "all_frames": true,
       "world": "MAIN"
@@ -39,14 +50,23 @@
         "https://*.freshworks.com/*",
         "https://meet.google.com/*"
       ],
-      "js": ["noise-bridge.js"],
+      "js": [
+        "shared/settings.js",
+        "shared/status-phases.js",
+        "content/isolated/bridge.js"
+      ],
       "run_at": "document_start",
       "all_frames": true
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["vendor/rnnoise/*.wasm", "vendor/rnnoise/rnnoiseWorkletProcessor.js", "vendor/rnnoise/sona-voice-gate.js"],
+      "resources": [
+        "vendor/rnnoise/rnnoise.wasm",
+        "vendor/rnnoise/rnnoise_simd.wasm",
+        "vendor/rnnoise/rnnoiseWorkletProcessor.js",
+        "worklet/voice-gate.js"
+      ],
       "matches": [
         "https://52.49.51.30/*",
         "https://*.freshdesk.com/*",

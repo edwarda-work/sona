@@ -1,36 +1,50 @@
-import { cp, mkdir, readFile, rm } from 'node:fs/promises';
+// Builds dist/ from src/ and refuses to build an extension that would load broken.
+import { access, cp, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const source = join(root, 'src');
 const output = join(root, 'dist');
-const files = [
-  'manifest.json',
-  'popup.html',
-  'popup.js',
-  'background.js',
-  'noise-bridge.js',
-  'noise-suppression.js',
-  'noise-voice-filter.js',
-  'xcally-popup-closer.js',
-  'incoming-audio.js',
-];
+// Files that never ship (editor and OS clutter).
+const IGNORED = /(^|\/)(\.DS_Store|Thumbs\.db|.*~)$/;
 
 const manifest = JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8'));
-if (manifest.name !== 'Sona' || manifest.description.includes('Bidirectional')) {
-  throw new Error('Expected the microphone-only Sona manifest');
-}
-const sites = manifest.content_scripts[0].matches;
-if (!sites.includes('https://meet.google.com/*') ||
-    manifest.content_scripts.some(script => JSON.stringify(script.matches) !== JSON.stringify(sites)) ||
-    JSON.stringify(manifest.web_accessible_resources[0].matches) !== JSON.stringify(sites)) {
-  throw new Error('Content scripts and audio assets must cover the same call sites');
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+
+function check(condition, message) {
+  if (!condition) throw new Error(`Build check failed: ${message}`);
 }
 
+check(manifest.manifest_version === 3, 'manifest_version must be 3');
+check(manifest.version === pkg.version, `manifest version ${manifest.version} != package.json ${pkg.version}`);
+
+// Every content script and the audio assets must cover exactly the same sites,
+// or a frame could run the hooks without being able to load the worklet.
+const sites = JSON.stringify(manifest.content_scripts[0].matches);
+check(manifest.content_scripts.every(script => JSON.stringify(script.matches) === sites) &&
+  manifest.web_accessible_resources.every(entry => JSON.stringify(entry.matches) === sites),
+'content scripts and web-accessible audio assets must cover the same call sites');
+
+// Keep the permission surface reviewed: adding one must be a deliberate edit here.
+const ALLOWED_PERMISSIONS = ['storage'];
+check((manifest.permissions || []).every(p => ALLOWED_PERMISSIONS.includes(p)),
+  `unexpected permission in ${JSON.stringify(manifest.permissions)}`);
+check(!manifest.host_permissions && !manifest.externally_connectable,
+  'host_permissions and externally_connectable are not expected');
+
+const referenced = [
+  manifest.background.service_worker,
+  manifest.action.default_popup,
+  ...Object.values(manifest.icons),
+  ...manifest.content_scripts.flatMap(script => script.js),
+  ...manifest.web_accessible_resources.flatMap(entry => entry.resources)
+];
+
 await rm(output, { recursive: true, force: true });
-await mkdir(output, { recursive: true });
-for (const file of files) await cp(join(source, file), join(output, file));
-await cp(join(source, 'vendor'), join(output, 'vendor'), { recursive: true });
-await cp(join(source, 'icons'), join(output, 'icons'), { recursive: true });
-console.log(`Built microphone-only Sona at ${output}`);
+await cp(source, output, { recursive: true, filter: path => !IGNORED.test(path) });
+
+for (const file of referenced) {
+  await access(join(output, file)).catch(() => check(false, `manifest references missing file ${file}`));
+}
+console.log(`Built Sona ${manifest.version} at ${output}`);

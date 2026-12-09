@@ -4,8 +4,8 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const code = fs.readFileSync(path.join(__dirname, '../src/noise-suppression.js'), 'utf8');
-const filters = fs.readFileSync(path.join(__dirname, '../src/noise-voice-filter.js'), 'utf8');
+const { bundle, read, abs, BASE_URL } = require('../helpers/sources.cjs');
+const mainWorld = bundle('audioRuntime', 'voiceFilter', 'outgoing');
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function setup({ enabled = true, failWorklet = false, delayProcessedSwitch = false } = {}) {
@@ -94,7 +94,7 @@ function setup({ enabled = true, failWorklet = false, delayProcessedSwitch = fal
     return new Stream(constraints.audio ? [new Track()] : []);
   } } };
   function Audio() { const player = new AudioElement(); players.push(player); return player; }
-  vm.runInNewContext(filters + '\n' + code, {
+  vm.runInNewContext(mainWorld, {
     navigator, window, CustomEvent, Event, MediaStream: Stream, MediaStreamTrack: Track,
     HTMLMediaElement: MediaElement, HTMLAudioElement: AudioElement, Audio,
     AudioContext: Context, AudioWorkletNode: Worklet, WebAssembly, Uint8Array,
@@ -103,7 +103,7 @@ function setup({ enabled = true, failWorklet = false, delayProcessedSwitch = fal
     setTimeout, clearTimeout, setInterval, clearInterval
   });
   window.dispatchEvent(new CustomEvent('sona-audio-config', { detail: {
-    enabled, baseUrl: 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/'
+    enabled, baseUrl: BASE_URL
   } }));
   return { navigator, window, CustomEvent, Track, Stream, AudioElement, PeerConnection,
     contexts, worklets, players, calls, warnings, pendingSwitches, phases, modules };
@@ -147,7 +147,7 @@ test('disabling while the processed track is attaching restores the live microph
   await tick();
   assert.equal(s.pendingSwitches.length, 1);
   s.window.dispatchEvent(new s.CustomEvent('sona-audio-config', { detail: {
-    enabled: false, baseUrl: 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/'
+    enabled: false, baseUrl: BASE_URL
   } }));
   s.pendingSwitches.shift()();
   await tick();
@@ -161,7 +161,7 @@ test('turning suppression back on filters the active microphone', async () => {
   const sender = new s.PeerConnection().addTrack(raw);
   await tick();
   assert.notEqual(sender.track, raw);
-  const baseUrl = 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/';
+  const baseUrl = BASE_URL;
   s.window.dispatchEvent(new s.CustomEvent('sona-audio-config', { detail: { enabled: false, baseUrl } }));
   await tick();
   assert.equal(sender.track, raw);
@@ -177,7 +177,7 @@ test('enabling during fallback waits for the original microphone before filterin
   const raw = (await s.navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
   const sender = new s.PeerConnection().addTrack(raw);
   await tick();
-  const baseUrl = 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/';
+  const baseUrl = BASE_URL;
   s.window.dispatchEvent(new s.CustomEvent('sona-audio-config', { detail: { enabled: false, baseUrl } }));
   s.window.dispatchEvent(new s.CustomEvent('sona-audio-config', { detail: { enabled: true, baseUrl } }));
   s.pendingSwitches.shift()();
@@ -262,7 +262,7 @@ test('a microphone captured while off can be filtered without restarting the cal
   const s = setup({ enabled: false });
   const raw = (await s.navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
   const sender = new s.PeerConnection().addTrack(raw);
-  const baseUrl = 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/';
+  const baseUrl = BASE_URL;
   s.window.dispatchEvent(new s.CustomEvent('sona-audio-config', { detail: { enabled: true, baseUrl } }));
   await tick();
   assert.notEqual(sender.track, raw);
@@ -293,7 +293,7 @@ test('status reports filtering, fallback, and off truthfully', async () => {
   await tick();
   assert.equal(s.phases.at(-1), 'fallback');
   s.window.dispatchEvent(new s.CustomEvent('sona-audio-config', { detail: {
-    enabled: false, baseUrl: 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/'
+    enabled: false, baseUrl: BASE_URL
   } }));
   assert.equal(s.phases.at(-1), 'off');
 });
@@ -317,8 +317,8 @@ test('agent microphone is captured without browser auto-gain and runs through th
   pc.addTrack(raw);
   await tick();
   assert.equal(s.calls[0].audio.autoGainControl, false);
-  const gate = s.modules.findIndex(url => url.endsWith('/sona-voice-gate.js'));
-  const processor = s.modules.findIndex(url => url.endsWith('/rnnoiseWorkletProcessor.js'));
+  const gate = s.modules.findIndex(url => url.endsWith('/worklet/voice-gate.js'));
+  const processor = s.modules.findIndex(url => url.endsWith('/vendor/rnnoise/rnnoiseWorkletProcessor.js'));
   assert.ok(gate >= 0 && gate < processor, 'gate must load before the RNNoise processor');
   assert.equal(s.worklets[0].options.processorOptions.gate, true);
 });

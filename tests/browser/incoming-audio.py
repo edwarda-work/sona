@@ -20,9 +20,8 @@ import urllib.request
 
 import websockets
 
-ROOT = Path(__file__).resolve().parent.parent
+from staging import stage_sources
 SPEECH = False  # set in main() when macOS `say` can generate a speech sample
-EXTENSION_CHECK = r'!/^chrome-extension:\/\/[a-p]{32}\/vendor\/rnnoise\/$/.test(detail.baseUrl)'
 
 PAGE_TEST = '''(async () => {
   const warnings = window.__warnings = [], logs = window.__logs = [];
@@ -33,7 +32,7 @@ PAGE_TEST = '''(async () => {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const native = el => window.__nativeSrc.get.call(el);
   const configure = incomingEnabled => window.dispatchEvent(new CustomEvent('sona-audio-config', {
-    detail: { enabled: true, incomingEnabled, baseUrl: location.origin + '/vendor/rnnoise/' } }));
+    detail: { enabled: true, incomingEnabled, baseUrl: location.origin + '/' } }));
 
   async function peak(stream, ms = 1500) {
     const ctx = new (window.__NativeAudioContext)();
@@ -168,13 +167,7 @@ async def verify(port):
 def main():
     with tempfile.TemporaryDirectory(prefix='sona-incoming-test-') as directory:
         temp = Path(directory)
-        shutil.copy(ROOT / 'src/noise-voice-filter.js', temp)
-        shutil.copytree(ROOT / 'src/vendor', temp / 'vendor')
-        for name in ('noise-suppression.js', 'incoming-audio.js'):
-            source = (ROOT / 'src' / name).read_text()
-            assert source.count(EXTENSION_CHECK) == 1, name
-            (temp / name).write_text(source.replace(
-                EXTENSION_CHECK, "!detail.baseUrl.startsWith(location.origin + '/vendor/rnnoise/')"))
+        stage_sources(temp)
         (temp / 'index.html').write_text('''<!doctype html><title>Sona incoming test</title>
           <script>
             window.__nativeSrc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject');
@@ -192,12 +185,13 @@ def main():
             };
             window.Audio.prototype = NativeAudio.prototype;
           </script>
-          <script src="noise-voice-filter.js"></script>
-          <script src="noise-suppression.js"></script>
-          <script src="incoming-audio.js"></script>
+          <script src="content/main/audio-runtime.js"></script>
+          <script src="content/main/voice-filter.js"></script>
+          <script src="content/main/outgoing-audio.js"></script>
+          <script src="content/main/incoming-audio.js"></script>
           <script>
             window.dispatchEvent(new CustomEvent('sona-audio-config', { detail: {
-              enabled: true, incomingEnabled: true, baseUrl: location.origin + '/vendor/rnnoise/' } }));
+              enabled: true, incomingEnabled: true, baseUrl: location.origin + '/' } }));
           </script>''')
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(temp))
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)

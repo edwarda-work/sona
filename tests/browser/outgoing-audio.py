@@ -8,7 +8,6 @@ import functools
 import http.server
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,7 +17,7 @@ import urllib.request
 
 import websockets
 
-ROOT = Path(__file__).resolve().parent.parent
+from staging import stage_sources
 
 
 async def verify(port):
@@ -132,14 +131,7 @@ async def verify(port):
 def main():
     with tempfile.TemporaryDirectory(prefix='fido-audio-test-') as directory:
         temp = Path(directory)
-        shutil.copy(ROOT / 'src/noise-voice-filter.js', temp)
-        shutil.copytree(ROOT / 'src/vendor', temp / 'vendor')
-        source = (ROOT / 'src/noise-suppression.js').read_text()
-        extension_check = r'!/^chrome-extension:\/\/[a-p]{32}\/vendor\/rnnoise\/$/.test(detail.baseUrl)'
-        assert source.count(extension_check) == 1
-        source = source.replace(extension_check,
-                                "!detail.baseUrl.startsWith(location.origin + '/vendor/rnnoise/')")
-        (temp / 'noise-suppression.js').write_text(source)
+        stage_sources(temp)
         (temp / 'index.html').write_text('''<!doctype html><title>Fido audio integration test</title>
           <script>
             window.__audioContexts = [];
@@ -156,11 +148,12 @@ def main():
             };
             window.Audio.prototype = NativeAudio.prototype;
           </script>
-          <script src="noise-voice-filter.js"></script>
-          <script src="noise-suppression.js"></script>
+          <script src="content/main/audio-runtime.js"></script>
+          <script src="content/main/voice-filter.js"></script>
+          <script src="content/main/outgoing-audio.js"></script>
           <script>
             window.dispatchEvent(new CustomEvent('sona-audio-config', {
-              detail: { enabled: true, baseUrl: location.origin + '/vendor/rnnoise/' }
+              detail: { enabled: true, baseUrl: location.origin + '/' }
             }));
           </script>''')
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(temp))

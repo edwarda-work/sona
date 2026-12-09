@@ -4,11 +4,12 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const code = fs.readFileSync(path.join(__dirname, '../src/incoming-audio.js'), 'utf8');
-const filters = fs.readFileSync(path.join(__dirname, '../src/noise-voice-filter.js'), 'utf8');
+const { bundle, read, abs, BASE_URL } = require('../helpers/sources.cjs');
+const mainWorld = bundle('audioRuntime', 'voiceFilter', 'incoming');
+const filters = read('content/main/voice-filter.js');
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
-const baseUrl = 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/';
+const baseUrl = BASE_URL;
 
 function setup({ incomingEnabled = true, failWorklet = false } = {}) {
   class Track extends EventTarget {
@@ -84,7 +85,7 @@ function setup({ incomingEnabled = true, failWorklet = false } = {}) {
   const warnings = [];
   const states = [];
   window.addEventListener('sona-incoming-state', event => states.push(event.detail.phase));
-  vm.runInNewContext(filters + '\n' + code, {
+  vm.runInNewContext(mainWorld, {
     window, CustomEvent, Event, MediaStream: Stream, Audio,
     AudioContext: Context, AudioWorkletNode: Worklet, WebAssembly, Uint8Array,
     console: { info() {}, table() {}, warn: (...args) => warnings.push(args.join(' ')) },

@@ -1,4 +1,5 @@
-// MAIN world (prototype): make the customer's voice clearer for the agent.
+// MAIN world (beta): make the customer's voice clearer for the agent.
+// Needs audio-runtime.js and voice-filter.js loaded first.
 // The call site keeps the original remote stream; Sona swaps the element's
 // playback to a processed copy only once RNNoise is ready, and restores the
 // original on any failure.
@@ -7,15 +8,13 @@
   const nativeSrc = mediaProto && Object.getOwnPropertyDescriptor(mediaProto, 'srcObject');
   if (!nativeSrc?.get || !nativeSrc?.set || !nativeSrc.configurable || !window.AudioContext) return;
 
-  const STARTUP_MS = 3000;
-  const HEARTBEAT_MS = 2500;
+  const runtime = SonaAudioRuntime;
   const remoteTracks = new WeakSet();
   const peerConnections = new Set();
   const requested = new WeakMap(); // element -> stream the page assigned
   const sessions = new Map();      // element -> processing session
   const failedStreams = new WeakSet();
   const elements = new Set();      // elements currently showing a remote stream
-  const modelCache = new Map();
   const ownContexts = new WeakSet(); // Sona's contexts, excluded from page Web Audio detection
   let webAudioRemoteSources = 0;     // remote audio the page routes through its own Web Audio
   let config = null;
@@ -112,31 +111,6 @@
     window.dispatchEvent(new CustomEvent('sona-incoming-state', { detail: { phase: current } }));
   }
 
-  // --- RNNoise helpers (duplicated from noise-suppression.js for the prototype)
-  function withTimeout(promise, label, ms = STARTUP_MS) {
-    let timer;
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), ms); })
-    ]).finally(() => clearTimeout(timer));
-  }
-
-  function loadModel(baseUrl) {
-    if (modelCache.has(baseUrl)) return modelCache.get(baseUrl);
-    const loading = (async () => {
-      const simd = WebAssembly.validate(new Uint8Array([
-        0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11
-      ]));
-      const response = await withTimeout(fetch(baseUrl + (simd ? 'rnnoise_simd.wasm' : 'rnnoise.wasm')),
-        'RNNoise download timed out');
-      if (!response.ok) throw new Error('RNNoise download failed');
-      return withTimeout(response.arrayBuffer(), 'RNNoise download timed out');
-    })();
-    modelCache.set(baseUrl, loading);
-    loading.catch(() => modelCache.delete(baseUrl));
-    return loading;
-  }
-
   // --- Sessions ------------------------------------------------------------
   function playIfWasPlaying(el, wasPlaying) {
     if (wasPlaying && el.paused) void el.play?.().catch(() => {});
@@ -145,7 +119,7 @@
   function closeSession(session) {
     if (session.closed) return;
     session.closed = true;
-    clearInterval(session.watchdog);
+    session.stopWatch?.();
     session.node?.port.postMessage('destroy');
     for (const node of [session.source, session.filter, session.node, session.leveler, session.limiter]) {
       node?.disconnect?.();
@@ -182,24 +156,13 @@
     try {
       const context = session.context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
       ownContexts.add(context);
-      await withTimeout(context.resume(), 'Audio context did not start');
-      if (context.state !== 'running' || session.closed) throw new Error('Audio context unavailable');
-      await withTimeout(context.audioWorklet.addModule(config.baseUrl + 'rnnoiseWorkletProcessor.js'),
-        'RNNoise worklet load timed out');
-      const binary = await loadModel(config.baseUrl);
+      await runtime.prepareContext(context, config.baseUrl);
       if (session.closed) return;
-      const node = session.node = new AudioWorkletNode(context, '@sapphi-red/web-noise-suppressor/rnnoise', {
-        channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
-        processorOptions: { maxChannels: 1, wasmBinary: binary }
-      });
-      await withTimeout(new Promise((resolve, reject) => {
-        node.port.onmessage = ({ data }) => {
-          if (data?.type === 'ready') resolve();
-          else if (data?.type === 'error') reject(new Error(data.message));
-          else if (data?.type === 'heartbeat') session.lastBeat = Date.now();
-        };
-        node.onprocessorerror = () => reject(new Error('RNNoise processor failed'));
-      }), 'RNNoise initialization timed out');
+      const binary = await runtime.loadModel(config.baseUrl);
+      if (session.closed) return;
+      const node = session.node = runtime.createDenoiser(context, binary);
+      session.lastBeat = Date.now();
+      await runtime.waitForReady(node, () => { session.lastBeat = Date.now(); });
       if (session.closed) return;
 
       // Chrome only feeds remote WebRTC audio into Web Audio while the stream
@@ -219,15 +182,13 @@
       session.processed = new MediaStream([session.output]);
 
       session.lastBeat = Date.now();
-      context.onstatechange = () => {
-        if (!session.closed && context.state !== 'running') restore(session, 'Audio context stopped');
-      };
-      node.onprocessorerror = () => restore(session, 'RNNoise processor failed');
-      session.watchdog = setInterval(() => {
-        if (!session.closed && Date.now() - session.lastBeat > HEARTBEAT_MS) {
-          restore(session, 'RNNoise stopped processing');
-        }
-      }, 1000);
+      session.stopWatch = runtime.watchHealth({
+        context,
+        node,
+        lastBeat: () => session.lastBeat,
+        isClosed: () => session.closed,
+        fail: reason => restore(session, reason)
+      });
 
       // The page may have moved on while we were loading.
       if (session.closed || requested.get(el) !== original || !config?.incomingEnabled) {
@@ -335,10 +296,9 @@
 
   window.addEventListener('sona-audio-config', event => {
     const detail = event.detail;
-    if (!detail || typeof detail.incomingEnabled !== 'boolean' ||
-        !/^chrome-extension:\/\/[a-p]{32}\/vendor\/rnnoise\/$/.test(detail.baseUrl)) return;
+    if (!detail || typeof detail.incomingEnabled !== 'boolean' || !runtime.isExtensionRoot(detail.baseUrl)) return;
     config = { incomingEnabled: detail.incomingEnabled, baseUrl: detail.baseUrl };
-    if (config.incomingEnabled) void loadModel(config.baseUrl).catch(() => {});
+    if (config.incomingEnabled) void runtime.loadModel(config.baseUrl).catch(() => {});
     for (const el of [...elements]) consider(el);
     publishState();
   });

@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-require(path.join(__dirname, '../src/vendor/rnnoise/sona-voice-gate.js')); // registers globalThis.SonaVoiceGate, as in the worklet
+require(require('../helpers/sources.cjs').abs('voiceGate')); // registers globalThis.SonaVoiceGate, as in the worklet
 const { SonaVoiceGate } = globalThis;
 
 const FRAME = 480; // one RNNoise frame: 10 ms at 48 kHz

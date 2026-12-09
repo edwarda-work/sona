@@ -1,4 +1,6 @@
-// MAIN world: keep the softphone's original audio available throughout a call.
+// MAIN world: filter the agent's microphone while keeping the softphone's
+// original audio available throughout a call. Needs audio-runtime.js and
+// voice-filter.js loaded first.
 (() => {
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia) return;
@@ -13,7 +15,6 @@
   const senders = new Map();
   const trackedSenders = new Map();
   const requestedTracks = new WeakMap();
-  const modelCache = new Map();
   const pendingFallbacks = new Set();
   const failedTracks = new WeakSet();
   let pageClosing = false;
@@ -38,85 +39,31 @@
     if (pageClosing) return;
     window.dispatchEvent(new CustomEvent('sona-audio-state', { detail: { phase: phase() } }));
   }
-  const STARTUP_MS = 3000;
-  const HEARTBEAT_MS = 2500;
   let config;
-
-  function withTimeout(promise, label, ms = STARTUP_MS) {
-    let timer;
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), ms); })
-    ]).finally(() => clearTimeout(timer));
-  }
-
-  function loadModel(baseUrl) {
-    if (modelCache.has(baseUrl)) return modelCache.get(baseUrl);
-    const loading = (async () => {
-      const simd = WebAssembly.validate(new Uint8Array([
-        0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11
-      ]));
-      const response = await withTimeout(fetch(baseUrl + (simd ? 'rnnoise_simd.wasm' : 'rnnoise.wasm')),
-        'RNNoise download timed out');
-      if (!response.ok) throw new Error('RNNoise download failed');
-      return withTimeout(response.arrayBuffer(), 'RNNoise download timed out');
-    })();
-    modelCache.set(baseUrl, loading);
-    loading.catch(() => modelCache.delete(baseUrl));
-    return loading;
-  }
-
-  function createWorklet(context, binary) {
-    return new AudioWorkletNode(context, '@sapphi-red/web-noise-suppressor/rnnoise', {
-      channelCount: 1,
-      channelCountMode: 'explicit',
-      outputChannelCount: [1],
-      // gate: keep the agent's close voice, pull down colleagues, doors and footsteps.
-      processorOptions: { maxChannels: 1, wasmBinary: binary, gate: true }
-    });
-  }
-
-  function waitForReady(node, session) {
-    return withTimeout(new Promise((resolve, reject) => {
-      node.port.onmessage = ({ data }) => {
-        if (data?.type === 'ready') resolve();
-        else if (data?.type === 'error') reject(new Error(data.message));
-        else if (data?.type === 'heartbeat') session.lastBeat = Date.now();
-      };
-      node.onprocessorerror = () => reject(new Error('RNNoise processor failed'));
-    }), 'RNNoise initialization timed out');
-  }
+  const runtime = SonaAudioRuntime;
 
   async function prepare(context, session) {
-    await withTimeout(context.resume(), 'Audio context did not start');
-    if (context.state !== 'running' || session.closed) throw new Error('Audio context unavailable');
-    // The gate must be registered in the worklet scope before the processor is created.
-    await withTimeout(context.audioWorklet.addModule(config.baseUrl + 'sona-voice-gate.js'),
-      'Voice gate load timed out');
-    await withTimeout(context.audioWorklet.addModule(config.baseUrl + 'rnnoiseWorkletProcessor.js'),
-      'RNNoise worklet load timed out');
+    await runtime.prepareContext(context, config.baseUrl, { gate: true });
     if (session.closed) throw new Error('Audio session ended');
-    const binary = await loadModel(config.baseUrl);
+    const binary = await runtime.loadModel(config.baseUrl);
     if (session.closed) throw new Error('Audio session ended');
-    const node = session.node = createWorklet(context, binary);
-    await waitForReady(node, session);
+    // gate: keep the agent's close voice, pull down colleagues, doors and footsteps.
+    const node = session.node = runtime.createDenoiser(context, binary, { gate: true });
+    session.lastBeat = Date.now();
+    await runtime.waitForReady(node, () => { session.lastBeat = Date.now(); });
     if (session.closed) throw new Error('Audio session ended');
     return node;
   }
 
   function watch(session, fail) {
     session.lastBeat = Date.now();
-    session.context.onstatechange = () => {
-      if (session.closed) return;
-      if (session.context.state !== 'running') fail('Audio context stopped');
-    };
-    session.node.onprocessorerror = () => {
-      if (!session.closed) fail('RNNoise processor failed');
-    };
-    session.watchdog = setInterval(() => {
-      if (session.closed) return;
-      if (Date.now() - session.lastBeat > HEARTBEAT_MS) fail('RNNoise stopped processing');
-    }, 1000);
+    session.stopWatch = runtime.watchHealth({
+      context: session.context,
+      node: session.node,
+      lastBeat: () => session.lastBeat,
+      isClosed: () => session.closed,
+      fail
+    });
   }
 
   const NativePC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
@@ -236,7 +183,7 @@
       close() {
         if (this.closed) return;
         this.closed = true;
-        clearInterval(this.watchdog);
+        this.stopWatch?.();
         for (const sender of this.senders) senders.delete(sender);
         this.senders.clear();
         this.node?.port.postMessage('destroy');
@@ -373,11 +320,10 @@
 
   window.addEventListener('sona-audio-config', event => {
     const detail = event.detail;
-    if (!detail || typeof detail.enabled !== 'boolean' ||
-        !/^chrome-extension:\/\/[a-p]{32}\/vendor\/rnnoise\/$/.test(detail.baseUrl)) return;
+    if (!detail || typeof detail.enabled !== 'boolean' || !runtime.isExtensionRoot(detail.baseUrl)) return;
     const wasEnabled = config?.enabled;
     config = { enabled: detail.enabled, baseUrl: detail.baseUrl };
-    if (config.enabled) void loadModel(config.baseUrl).catch(() => {});
+    if (config.enabled) void runtime.loadModel(config.baseUrl).catch(() => {});
     else {
       for (const session of [...new Set(senders.values())]) fallbackOutgoing(session, 'Suppression disabled');
     }

@@ -4,9 +4,9 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const closerCode = fs.readFileSync(path.join(__dirname, '../src/xcally-popup-closer.js'), 'utf8');
-const suppressionCode = fs.readFileSync(path.join(__dirname, '../src/noise-suppression.js'), 'utf8');
-const filterCode = fs.readFileSync(path.join(__dirname, '../src/noise-voice-filter.js'), 'utf8');
+const { bundle, read, abs, BASE_URL } = require('../helpers/sources.cjs');
+const closerCode = read('content/main/xcally-popup-closer.js');
+const withSuppression = bundle('audioRuntime', 'voiceFilter', 'outgoing', 'xcally');
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function createEnvironment({ autoClosePopup = true, noiseSuppression = true, includeNoiseSuppression = true } = {}) {
@@ -279,11 +279,11 @@ function createEnvironment({ autoClosePopup = true, noiseSuppression = true, inc
   };
 
   const scriptToRun = includeNoiseSuppression
-    ? `${filterCode}\n${suppressionCode}\n${closerCode}`
+    ? withSuppression
     : closerCode;
   vm.runInNewContext(scriptToRun, sandbox);
 
-  const baseUrl = 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/';
+  const baseUrl = BASE_URL;
   window.dispatchEvent(new CustomEvent('sona-audio-config', {
     detail: { enabled: noiseSuppression, autoClosePopup, baseUrl }
   }));
