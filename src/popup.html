@@ -19,14 +19,14 @@
     input:focus-visible { outline: 3px solid var(--sona-pink); outline-offset: 3px; }
     p { margin: 14px 0 0; }
     .note { font-size: 12px; }
-    #status { min-height: 1.45em; font-weight: 600; }
+    #status, .status { min-height: 1.45em; font-weight: 600; }
   </style>
 </head>
 <body>
   <header><h1>Sona</h1></header>
   <main>
     <label for="noiseSuppression">Noise cancellation <input id="noiseSuppression" type="checkbox"></label>
-    <p>Clearer microphone audio during calls and meetings. Other people's audio plays normally.</p>
+    <p>Clearer microphone audio during calls and meetings.</p>
     <label for="incomingClarity">Clearer customer audio (beta) <input id="incomingClarity" type="checkbox"></label>
     <p class="note">Removes background noise from the caller's voice. Off by default while in testing.</p>
     <label for="autoClosePopup">Auto-close call popup <input id="autoClosePopup" type="checkbox"></label>
@@ -34,6 +34,8 @@
     <p class="note">Reload call or meeting tabs after updating Sona.</p>
     <p class="note">Microphone status</p>
     <p id="status" role="status">Checking…</p>
+    <p class="note">Customer audio status</p>
+    <p id="incomingStatus" class="status" role="status">Checking…</p>
   </main>
   <script src="popup.js"></script>
 </body>

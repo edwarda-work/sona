@@ -38,3 +38,16 @@ test('keeps frame states separate and clears them when the tab navigates', async
   await tick();
   assert.equal(data['sona.status.4.0'], undefined);
 });
+
+test('stores customer-audio phases separately and clears both on navigation', async () => {
+  const { data, listeners } = setup();
+  listeners.message({ type: 'sona.status', phase: 'filtering' }, { tab: { id: 7 }, frameId: 0 });
+  listeners.message({ type: 'sona.incoming', phase: 'uncaught' }, { tab: { id: 7 }, frameId: 3 });
+  listeners.message({ type: 'sona.incoming', phase: 'ready' }, { tab: { id: 7 }, frameId: 0 });
+  await tick();
+  assert.equal(data['sona.incoming.7.3'], 'uncaught');
+  assert.equal(data['sona.incoming.7.0'], undefined, 'microphone-only phases are rejected');
+  listeners.updated(7, { status: 'loading' });
+  await tick();
+  assert.deepEqual(Object.keys(data), []);
+});

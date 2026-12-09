@@ -16,7 +16,11 @@
   const failedStreams = new WeakSet();
   const elements = new Set();      // elements currently showing a remote stream
   const modelCache = new Map();
+  const ownContexts = new WeakSet(); // Sona's contexts, excluded from page Web Audio detection
+  let webAudioRemoteSources = 0;     // remote audio the page routes through its own Web Audio
   let config = null;
+  let lastPhase = null;
+  let pageClosing = false;
 
   const nativeGet = el => nativeSrc.get.call(el);
   const nativeSet = (el, value) => nativeSrc.set.call(el, value);
@@ -70,6 +74,44 @@
     return stream.getAudioTracks().filter(isRemoteAudio);
   }
 
+  // --- Status ----------------------------------------------------------------
+  function isFilteringElement(el) {
+    const session = sessions.get(el);
+    return Boolean(session?.processed && !session.closed && nativeGet(el) === session.processed);
+  }
+
+  // Elements showing customer audio that Sona cannot process (video streams).
+  function hasUncaughtElement() {
+    for (const el of elements) {
+      const stream = requested.get(el);
+      if (!sessions.has(el) && !failedStreams.has(stream) && stream?.getVideoTracks?.().length) return true;
+    }
+    return false;
+  }
+
+  // One frame's customer-audio phase. The popup merges phases across frames.
+  function phase() {
+    if (!config) return null;
+    if (!config.incomingEnabled) return 'off';
+    let starting = false;
+    for (const el of sessions.keys()) {
+      if (isFilteringElement(el)) return 'filtering';
+      starting = true;
+    }
+    for (const el of elements) if (failedStreams.has(requested.get(el))) return 'fallback';
+    if (starting) return 'starting';
+    if (webAudioRemoteSources || hasUncaughtElement()) return 'uncaught';
+    return 'listening';
+  }
+
+  function publishState(force = false) {
+    if (pageClosing) return;
+    const current = phase();
+    if (!current || (!force && current === lastPhase)) return;
+    lastPhase = current;
+    window.dispatchEvent(new CustomEvent('sona-incoming-state', { detail: { phase: current } }));
+  }
+
   // --- RNNoise helpers (duplicated from noise-suppression.js for the prototype)
   function withTimeout(promise, label, ms = STARTUP_MS) {
     let timer;
@@ -116,6 +158,7 @@
     }
     if (session.context) void session.context.close().catch(() => {});
     if (sessions.get(session.element) === session) sessions.delete(session.element);
+    publishState();
   }
 
   // Put the page's own stream back on the element, then release the graph.
@@ -138,6 +181,7 @@
     const { element: el, original } = session;
     try {
       const context = session.context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+      ownContexts.add(context);
       await withTimeout(context.resume(), 'Audio context did not start');
       if (context.state !== 'running' || session.closed) throw new Error('Audio context unavailable');
       await withTimeout(context.audioWorklet.addModule(config.baseUrl + 'rnnoiseWorkletProcessor.js'),
@@ -194,6 +238,7 @@
       nativeSet(el, session.processed);
       playIfWasPlaying(el, wasPlaying);
       log('Customer audio filtering active');
+      publishState();
     } catch (error) {
       if (!session.closed) restore(session, error.message);
     }
@@ -206,11 +251,11 @@
       restore(existing, 'released', { markFailed: false });
     }
     const remote = remoteAudioOf(stream);
-    if (!remote.length) { elements.delete(el); return; }
+    if (!remote.length) { elements.delete(el); publishState(); return; }
     elements.add(el);
-    if (!config?.incomingEnabled || sessions.has(el) || failedStreams.has(stream)) return;
+    if (!config?.incomingEnabled || sessions.has(el) || failedStreams.has(stream)) { publishState(); return; }
     // Video elements would flicker on a srcObject swap; audio-only for now.
-    if (stream.getVideoTracks?.().length) { log('Skipping stream with video tracks'); return; }
+    if (stream.getVideoTracks?.().length) { log('Skipping stream with video tracks'); publishState(); return; }
     const session = { element: el, original: stream, closed: false };
     sessions.set(el, session);
     for (const track of remote) {
@@ -219,6 +264,7 @@
       }, { once: true });
     }
     void start(session);
+    publishState();
   }
 
   // --- Hooks -----------------------------------------------------------------
@@ -233,6 +279,60 @@
     }
   });
 
+  // Detect pages that play customer audio through their own Web Audio graph,
+  // which the srcObject hook cannot reach.
+  const audioProto = (window.BaseAudioContext || window.AudioContext).prototype;
+  for (const method of ['createMediaStreamSource', 'createMediaStreamTrackSource']) {
+    const original = audioProto?.[method];
+    if (typeof original !== 'function') continue;
+    audioProto[method] = function (input) {
+      const node = original.call(this, input);
+      if (!ownContexts.has(this)) {
+        const tracks = typeof input?.getAudioTracks === 'function' ? input.getAudioTracks() : [input];
+        if (tracks.some(isRemoteAudio)) {
+          webAudioRemoteSources++;
+          log('Page routes customer audio through Web Audio; Sona cannot filter it here');
+          publishState();
+        }
+      }
+      return node;
+    };
+  }
+
+  // Run SonaIncoming.diagnose() in DevTools (select the call's frame first).
+  function diagnose() {
+    const seen = new Set([...elements, ...(globalThis.document?.querySelectorAll?.('audio, video') || [])]);
+    const rows = [...seen].map(el => {
+      const stream = requested.has(el) ? requested.get(el) : nativeGet(el);
+      const session = sessions.get(el);
+      return {
+        element: el.tagName?.toLowerCase() || 'audio',
+        inPage: el.isConnected !== false,
+        customerAudio: remoteAudioOf(stream).length > 0,
+        hasVideo: Boolean(stream?.getVideoTracks?.().length),
+        status: isFilteringElement(el) ? 'filtering' :
+          session ? 'starting' :
+          failedStreams.has(stream) ? 'fallback (original audio)' :
+          remoteAudioOf(stream).length ? (config?.incomingEnabled ? 'not processed' : 'setting off') : '-',
+        paused: Boolean(el.paused),
+        muted: Boolean(el.muted)
+      };
+    });
+    const report = {
+      phase: phase(),
+      settingOn: Boolean(config?.incomingEnabled),
+      peerConnections: peerConnections.size,
+      pageWebAudioCustomerSources: webAudioRemoteSources,
+      elements: rows
+    };
+    console.table?.(rows);
+    console.info('[Sona incoming] Diagnosis:', report);
+    return report;
+  }
+  window.SonaIncoming = Object.freeze({ diagnose });
+
+  window.addEventListener('sona-audio-state-request', () => publishState(true));
+
   window.addEventListener('sona-audio-config', event => {
     const detail = event.detail;
     if (!detail || typeof detail.incomingEnabled !== 'boolean' ||
@@ -240,10 +340,13 @@
     config = { incomingEnabled: detail.incomingEnabled, baseUrl: detail.baseUrl };
     if (config.incomingEnabled) void loadModel(config.baseUrl).catch(() => {});
     for (const el of [...elements]) consider(el);
+    publishState();
   });
 
   window.addEventListener('pagehide', () => {
     for (const session of [...sessions.values()]) restore(session, 'page hidden', { markFailed: false });
+    window.dispatchEvent(new CustomEvent('sona-incoming-state', { detail: { phase: 'closed' } }));
+    pageClosing = true;
   });
 
   window.dispatchEvent(new CustomEvent('sona-audio-config-request'));

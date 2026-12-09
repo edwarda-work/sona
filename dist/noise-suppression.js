@@ -71,7 +71,8 @@
       channelCount: 1,
       channelCountMode: 'explicit',
       outputChannelCount: [1],
-      processorOptions: { maxChannels: 1, wasmBinary: binary }
+      // gate: keep the agent's close voice, pull down colleagues, doors and footsteps.
+      processorOptions: { maxChannels: 1, wasmBinary: binary, gate: true }
     });
   }
 
@@ -89,6 +90,9 @@
   async function prepare(context, session) {
     await withTimeout(context.resume(), 'Audio context did not start');
     if (context.state !== 'running' || session.closed) throw new Error('Audio context unavailable');
+    // The gate must be registered in the worklet scope before the processor is created.
+    await withTimeout(context.audioWorklet.addModule(config.baseUrl + 'sona-voice-gate.js'),
+      'Voice gate load timed out');
     await withTimeout(context.audioWorklet.addModule(config.baseUrl + 'rnnoiseWorkletProcessor.js'),
       'RNNoise worklet load timed out');
     if (session.closed) throw new Error('Audio session ended');
@@ -128,8 +132,20 @@
     publishState();
   }
 
+  // Microphones sent to a call without passing through Sona's getUserMedia
+  // (another frame, a legacy API) cannot be filtered. Say so instead of
+  // silently reporting "ready".
+  const uncapturedTracks = new WeakSet();
+  let uncapturedCount = 0;
+
   function attach(sender, track) {
     const captured = captures.has(track);
+    if (!captured && track?.kind === 'audio' && track.readyState === 'live' && !uncapturedTracks.has(track) &&
+        ![...senders.values()].some(session => session.output === track)) {
+      uncapturedTracks.add(track);
+      uncapturedCount++;
+      console.warn('[Sona audio] A microphone reached the call without passing through Sona; it is not filtered.');
+    }
     unbind(sender);
     const session = captured && track.readyState === 'live' ? registerCapture(track) : null;
     if (session && track.readyState === 'live') trackedSenders.set(sender, track);
@@ -172,7 +188,7 @@
       console.warn('[Sona audio] Using original microphone:', reason);
       if (reason !== 'Suppression disabled' && reason !== 'Page hidden') failedTracks.add(session.input);
       if (config?.enabled && session.input.readyState === 'live') {
-        void session.input.applyConstraints?.({ noiseSuppression: true }).catch(() => {});
+        void session.input.applyConstraints?.({ noiseSuppression: true, autoGainControl: true }).catch(() => {});
       }
       if (session.output) session.input.enabled = session.output.enabled;
       await Promise.allSettled([...session.switches]);
@@ -291,6 +307,34 @@
       unbind(sender, true);
       return result;
     };
+    // Legacy softphones (older JsSIP/SIP.js builds) send the mic with addStream.
+    // Chrome's native addStream does not go through the hooked addTrack, so
+    // find the senders it created and filter them like any other.
+    if (typeof pc.addStream === 'function') {
+      const addStream = pc.addStream;
+      pc.addStream = function (stream, ...rest) {
+        const result = addStream.call(this, stream, ...rest);
+        const audio = stream?.getAudioTracks?.() || [];
+        for (const sender of this.getSenders()) {
+          if (audio.includes(sender.track)) attach(sender, sender.track);
+        }
+        return result;
+      };
+    }
+    if (typeof pc.removeStream === 'function') {
+      const removeStream = pc.removeStream;
+      pc.removeStream = function (stream) {
+        // Native removeStream matches senders by the stream's own tracks. A
+        // sender switched to the processed track would be missed and keep
+        // sending, so remove those senders explicitly first.
+        const audio = stream?.getAudioTracks?.() || [];
+        for (const sender of this.getSenders()) {
+          const original = trackedSenders.get(sender);
+          if (original && audio.includes(original) && sender.track !== original) this.removeTrack(sender);
+        }
+        return removeStream.call(this, stream);
+      };
+    }
     const close = pc.close;
     pc.close = function () {
       for (const sender of this.getSenders()) unbind(sender, true);
@@ -312,8 +356,10 @@
       return stream;
     }
     const requested = typeof constraints.audio === 'object' ? constraints.audio : {};
-    // RNNoise handles noise; the browser still handles acoustic echo.
-    const audio = { ...requested, noiseSuppression: false, echoCancellation: true };
+    // RNNoise handles noise; the browser still handles acoustic echo. Browser
+    // auto-gain is off: it raises room noise between sentences and hides the
+    // loudness gap the voice gate uses to tell the agent from colleagues.
+    const audio = { ...requested, noiseSuppression: false, echoCancellation: true, autoGainControl: false };
     let stream;
     try {
       stream = await originalGetUserMedia({ ...constraints, audio });
@@ -347,6 +393,33 @@
       });
     }
   });
+  // Run SonaOutgoing.diagnose() in DevTools during a call (select the call's frame first).
+  function diagnose() {
+    const rows = [...trackedSenders].map(([sender, track]) => {
+      const session = captures.get(track);
+      return {
+        microphone: track.label || '(unnamed)',
+        micLive: track.readyState === 'live',
+        muted: !track.enabled,
+        sending: !sender.track ? 'nothing' : sender.track === session?.output ? 'filtered' :
+          sender.track === track ? 'original (unfiltered)' : 'other track',
+        session: !session ? 'none' : session.closed ? 'closed' : session.output ? 'running' :
+          session.loading ? 'starting' : 'idle',
+        failed: failedTracks.has(track)
+      };
+    });
+    const report = {
+      phase: phase(),
+      settingOn: Boolean(config?.enabled),
+      micsNotThroughSona: uncapturedCount,
+      senders: rows
+    };
+    console.table?.(rows);
+    console.info('[Sona audio] Diagnosis:', report);
+    return report;
+  }
+  window.SonaOutgoing = Object.freeze({ diagnose });
+
   window.addEventListener('sona-audio-state-request', publishState);
   window.dispatchEvent(new CustomEvent('sona-audio-config-request'));
   window.addEventListener('pagehide', () => {

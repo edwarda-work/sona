@@ -90,6 +90,7 @@ PAGE_TEST = '''(async () => {
   const [micPeak, originalPeak, processedPeak] = await Promise.all([
     peak(mic, 4000), peak(remoteStream, 4000), swapped ? peak(processed, 4000) : 0]);
 
+  const diagnosis = window.SonaIncoming.diagnose();
   step('sustained call');
   await wait(15000); // well past the 2.5 s heartbeat watchdog
   const stillSwapped = native(playback) === processed;
@@ -114,7 +115,7 @@ PAGE_TEST = '''(async () => {
 
   return { audibleImmediately, swapped, switchMs, pageSeesOriginal, playingAfterSwap,
     keeperMutedOnOriginal, micPeak, originalPeak, processedPeak, stillSwapped, offRestored,
-    reEnabled, released, allClosed, contextCount: sonaContexts.length, warnings, logs };
+    reEnabled, released, allClosed, diagnosis, contextCount: sonaContexts.length, warnings, logs };
 })()'''
 
 
@@ -159,6 +160,9 @@ async def verify(port):
     assert value['reEnabled'], 'Turning the setting back on did not re-process'
     assert value['released'] and value['allClosed'], 'Audio contexts left open after release'
     assert not value['warnings'], 'A fallback was logged during the test'
+    assert value['diagnosis']['phase'] == 'filtering', 'diagnose() did not report filtering'
+    assert any(row['customerAudio'] and row['status'] == 'filtering'
+               for row in value['diagnosis']['elements']), 'diagnose() missed the playing element'
 
 
 def main():

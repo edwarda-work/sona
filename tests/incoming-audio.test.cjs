@@ -82,10 +82,12 @@ function setup({ incomingEnabled = true, failWorklet = false } = {}) {
   window.AudioContext = Context;
   class CustomEvent extends Event { constructor(name, options) { super(name); this.detail = options?.detail; } }
   const warnings = [];
+  const states = [];
+  window.addEventListener('sona-incoming-state', event => states.push(event.detail.phase));
   vm.runInNewContext(filters + '\n' + code, {
     window, CustomEvent, Event, MediaStream: Stream, Audio,
     AudioContext: Context, AudioWorkletNode: Worklet, WebAssembly, Uint8Array,
-    console: { info() {}, warn: (...args) => warnings.push(args.join(' ')) },
+    console: { info() {}, table() {}, warn: (...args) => warnings.push(args.join(' ')) },
     fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }),
     setTimeout, clearTimeout, setInterval, clearInterval
   });
@@ -105,7 +107,7 @@ function setup({ incomingEnabled = true, failWorklet = false } = {}) {
     void el.play();
     return { pc, customer, stream, el };
   }
-  return { window, Track, Stream, AudioElement, contexts, players, warnings, configure, call };
+  return { window, Track, Stream, AudioElement, contexts, players, warnings, states, configure, call };
 }
 
 test('customer is audible at once, then switches to processed audio once RNNoise is ready', async () => {
@@ -200,4 +202,49 @@ test('the customer leveler returns a single connectable node', () => {
   const sandbox = { context };
   vm.runInNewContext(filters + '\nresult = SonaVoiceFilter.createCustomerLeveler(context);', sandbox);
   assert.equal(typeof sandbox.result.connect, 'function');
+});
+
+test('publishes customer-audio phases for the popup', async () => {
+  const s = setup();
+  assert.deepEqual(s.states, ['listening']);
+  const { el } = s.call();
+  await settle();
+  assert.deepEqual(s.states, ['listening', 'starting', 'filtering']);
+  s.configure(false);
+  assert.equal(s.states.at(-1), 'off');
+  s.window.dispatchEvent(new Event('pagehide'));
+  assert.equal(s.states.at(-1), 'closed');
+  assert.ok(el);
+});
+
+test('reports fallback when processing fails', async () => {
+  const s = setup({ failWorklet: true });
+  s.call();
+  await settle();
+  assert.equal(s.states.at(-1), 'fallback');
+});
+
+test('flags call sites that route customer audio through their own Web Audio', async () => {
+  const s = setup();
+  const pc = new s.window.RTCPeerConnection();
+  const customer = new s.Track();
+  pc.receive(customer);
+  const pageContext = new s.window.AudioContext();
+  pageContext.createMediaStreamSource(new s.Stream([customer]));
+  assert.equal(s.states.at(-1), 'uncaught');
+  assert.equal(s.window.SonaIncoming.diagnose().pageWebAudioCustomerSources, 1);
+});
+
+test('diagnose() lists customer-audio elements and their status', async () => {
+  const s = setup();
+  const { el } = s.call();
+  const local = new s.AudioElement();
+  local.srcObject = new s.Stream([new s.Track()]);
+  await settle();
+  const report = s.window.SonaIncoming.diagnose();
+  assert.equal(report.phase, 'filtering');
+  assert.equal(report.settingOn, true);
+  assert.equal(report.peerConnections, 1);
+  assert.equal(JSON.stringify(report.elements.map(row => [row.customerAudio, row.status])), '[[true,"filtering"]]');
+  assert.ok(el);
 });

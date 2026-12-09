@@ -6,6 +6,8 @@ The isolated-world bridge reads the user's switch setting and supplies the packa
 
 Each captured track owns one processing session. A session owns its audio context, worklet, output track, senders, and health timer. Multiple senders using the same captured track share that session. Track stop, sender removal, peer connection close, page exit, and disabling Sona release the session. A failing session restores its sender to the original track and asks the browser to enable native noise suppression where supported.
 
+The outgoing chain is: 80 Hz rumble filter, RNNoise, headset voice gate, peak limiter. RNNoise keeps every human voice, so the gate (`vendor/rnnoise/sona-voice-gate.js`, loaded into the worklet before the processor) uses RNNoise's voice probability and loudness to keep the agent's close voice and pull down colleagues, doors and footsteps. Browser auto-gain is turned off while filtering because it raises room noise and hides the loudness gap the gate relies on; fallback hands noise suppression and auto-gain back to the browser. Legacy `addStream` senders are filtered too. `SonaOutgoing.diagnose()` in DevTools shows whether each sender carries the filtered microphone.
+
 The extension does not intercept remote tracks, speakers, media elements, or network audio. It does not upload microphone audio.
 
 ## Session transitions

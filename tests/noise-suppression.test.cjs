@@ -39,12 +39,12 @@ function setup({ enabled = true, failWorklet = false, delayProcessedSwitch = fal
     connect(node) { this.connections.push(node); return node; }
     disconnect(node) { this.connections = node ? this.connections.filter(item => item !== node) : []; }
   }
-  const contexts = [], worklets = [], players = [], calls = [], warnings = [], pendingSwitches = [];
+  const contexts = [], worklets = [], players = [], calls = [], warnings = [], pendingSwitches = [], modules = [];
   class Context {
     constructor() {
       contexts.push(this);
       this.state = 'running'; this.sampleRate = 48000; this.destination = new Node();
-      this.audioWorklet = { addModule: async () => { if (failWorklet) throw Error('CSP'); } };
+      this.audioWorklet = { addModule: async url => { if (failWorklet) throw Error('CSP'); modules.push(url); } };
     }
     resume() { this.state = 'running'; return Promise.resolve(); }
     close() { this.state = 'closed'; return Promise.resolve(); }
@@ -54,8 +54,8 @@ function setup({ enabled = true, failWorklet = false, delayProcessedSwitch = fal
     createWaveShaper() { return new Node(); }
   }
   class Worklet extends Node {
-    constructor(context) {
-      super(); this.context = context; worklets.push(this);
+    constructor(context, name, options) {
+      super(); this.context = context; this.options = options; worklets.push(this);
       this.port = { postMessage(message) { if (message === 'destroy') this.destroyed = true; } };
       queueMicrotask(() => this.port.onmessage?.({ data: { type: 'ready' } }));
     }
@@ -76,6 +76,11 @@ function setup({ enabled = true, failWorklet = false, delayProcessedSwitch = fal
     addTransceiver(track) { return { sender: this.addTrack(track) }; }
     getSenders() { return [...this.senders]; }
     removeTrack(sender) { sender.track = null; }
+    // Like Chrome: legacy stream APIs do not call the page-visible addTrack/removeTrack.
+    addStream(stream) { for (const track of stream.getTracks()) this.senders.push(new Sender(track)); }
+    removeStream(stream) {
+      for (const sender of this.senders) if (stream.getTracks().includes(sender.track)) sender.track = null;
+    }
     close() { this.closed = true; }
   }
   const window = new EventTarget();
@@ -101,7 +106,7 @@ function setup({ enabled = true, failWorklet = false, delayProcessedSwitch = fal
     enabled, baseUrl: 'chrome-extension://' + 'a'.repeat(32) + '/vendor/rnnoise/'
   } }));
   return { navigator, window, CustomEvent, Track, Stream, AudioElement, PeerConnection,
-    contexts, worklets, players, calls, warnings, pendingSwitches, phases };
+    contexts, worklets, players, calls, warnings, pendingSwitches, phases, modules };
 }
 
 test('outgoing call starts on original microphone and upgrades after RNNoise is ready', async () => {
@@ -303,4 +308,53 @@ test('page exit ends status without publishing a stale filtering state', async (
   s.window.dispatchEvent(new Event('pagehide'));
   await tick();
   assert.equal(s.phases.at(-1), 'closed');
+});
+
+test('agent microphone is captured without browser auto-gain and runs through the voice gate', async () => {
+  const s = setup();
+  const raw = (await s.navigator.mediaDevices.getUserMedia({ audio: { autoGainControl: true } })).getAudioTracks()[0];
+  const pc = new s.PeerConnection();
+  pc.addTrack(raw);
+  await tick();
+  assert.equal(s.calls[0].audio.autoGainControl, false);
+  const gate = s.modules.findIndex(url => url.endsWith('/sona-voice-gate.js'));
+  const processor = s.modules.findIndex(url => url.endsWith('/rnnoiseWorkletProcessor.js'));
+  assert.ok(gate >= 0 && gate < processor, 'gate must load before the RNNoise processor');
+  assert.equal(s.worklets[0].options.processorOptions.gate, true);
+});
+
+test('fallback hands noise suppression and auto-gain back to the browser', async () => {
+  const s = setup();
+  const raw = (await s.navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
+  new s.PeerConnection().addTrack(raw);
+  await tick();
+  s.worklets[0].onprocessorerror();
+  await tick();
+  assert.deepEqual({ ...raw.applied }, { noiseSuppression: true, autoGainControl: true });
+});
+
+test('a microphone sent with legacy addStream is filtered and removable', async () => {
+  const s = setup();
+  const stream = await s.navigator.mediaDevices.getUserMedia({ audio: true });
+  const raw = stream.getAudioTracks()[0];
+  const pc = new s.PeerConnection();
+  pc.addStream(stream);
+  const [sender] = pc.getSenders();
+  await tick();
+  assert.notEqual(sender.track, raw, 'addStream sender should carry the processed track');
+  assert.equal(s.phases.at(-1), 'filtering');
+  pc.removeStream(stream);
+  assert.equal(sender.track, null, 'removeStream must stop the processed track too');
+  assert.equal(s.contexts[0].state, 'closed');
+});
+
+test('a microphone that bypassed Sona is reported, not silently treated as ready', async () => {
+  const s = setup();
+  const foreign = new s.Track();
+  new s.PeerConnection().addTrack(foreign);
+  await tick();
+  assert.equal(s.warnings.filter(text => text.includes('without passing through Sona')).length, 1);
+  const report = s.window.SonaOutgoing.diagnose();
+  assert.equal(report.micsNotThroughSona, 1);
+  assert.equal(report.senders.length, 0);
 });

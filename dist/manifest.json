@@ -46,7 +46,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["vendor/rnnoise/*.wasm", "vendor/rnnoise/rnnoiseWorkletProcessor.js"],
+      "resources": ["vendor/rnnoise/*.wasm", "vendor/rnnoise/rnnoiseWorkletProcessor.js", "vendor/rnnoise/sona-voice-gate.js"],
       "matches": [
         "https://52.49.51.30/*",
         "https://*.freshdesk.com/*",
