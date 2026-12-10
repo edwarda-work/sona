@@ -6,20 +6,36 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header><h1>Sona</h1></header>
+  <header>
+    <h1>Sona</h1>
+    <p>Clearer calls and meetings</p>
+  </header>
   <main>
-    <label for="noiseSuppression">Noise cancellation <input id="noiseSuppression" type="checkbox"></label>
-    <p>Clearer microphone audio during calls and meetings.</p>
-    <label for="incomingClarity">Clearer customer audio (beta) <input id="incomingClarity" type="checkbox"></label>
-    <p class="note">Removes background noise from the caller's voice. Off by default while in testing.</p>
-    <label for="autoClosePopup">Auto-close call popup <input id="autoClosePopup" type="checkbox"></label>
-    <p class="note">Automatically close the XCALLY customer popup when a call ends.</p>
-    <p class="note">Reload call or meeting tabs after updating Sona.</p>
-    <p class="note">Microphone status</p>
-    <p id="status" role="status">Checking…</p>
-    <p class="note">Customer audio status</p>
-    <p id="incomingStatus" class="status" role="status">Checking…</p>
+    <section class="setting">
+      <label for="noiseSuppression">
+        <span class="title">Noise cancellation</span>
+        <input id="noiseSuppression" type="checkbox" role="switch" aria-describedby="noiseSuppressionNote">
+      </label>
+      <p id="noiseSuppressionNote" class="note">Removes background noise from your microphone.</p>
+      <p id="status" class="status" role="status">Checking…</p>
+    </section>
+    <section class="setting">
+      <label for="incomingClarity">
+        <span class="title">Clearer customer audio <span class="badge">Beta</span></span>
+        <input id="incomingClarity" type="checkbox" role="switch" aria-describedby="incomingClarityNote">
+      </label>
+      <p id="incomingClarityNote" class="note">Removes background noise from the caller's voice.</p>
+      <p id="incomingStatus" class="status" role="status">Checking…</p>
+    </section>
+    <section class="setting">
+      <label for="autoClosePopup">
+        <span class="title">Auto-close call popup</span>
+        <input id="autoClosePopup" type="checkbox" role="switch" aria-describedby="autoClosePopupNote">
+      </label>
+      <p id="autoClosePopupNote" class="note">Closes the XCALLY customer popup when a call ends.</p>
+    </section>
   </main>
+  <footer>Reload call or meeting tabs after updating Sona.</footer>
   <script src="../shared/settings.js"></script>
   <script src="../shared/status-phases.js"></script>
   <script src="popup.js"></script>

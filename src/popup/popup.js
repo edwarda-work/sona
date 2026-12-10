@@ -16,6 +16,25 @@ const statusLines = [
   { element: document.getElementById('incomingStatus'), channel: SonaStatus.channels.incoming, setting: 'incomingClarity' }
 ];
 
+// Which dot color a status phase gets: 'active', 'pending', 'warning' or 'idle'
+// (see the --tone-* colors in popup.css).
+function toneFor(phase) {
+  const tones = {
+    filtering: 'active',   // green: working
+    fallback:  'warning',  // amber: something went wrong
+    starting:  'pending',  // pulsing pink: getting ready
+    ready:     'idle',     // grey: waiting for a call
+    listening: 'idle',     // grey: waiting for a caller
+    uncaught:  'warning'   // amber: Sona can't filter this site's audio
+  };
+  return tones[phase] ?? 'idle';
+}
+
+function showStatus(element, text, tone) {
+  element.textContent = text;
+  element.dataset.tone = tone;
+}
+
 function currentSettings() {
   return Object.fromEntries(Object.entries(switches).map(([key, input]) => [key, input.checked]));
 }
@@ -36,29 +55,32 @@ async function refreshStatus() {
     const stored = await chrome.storage.session.get(null);
     for (const { element, channel, setting } of statusLines) {
       if (!switches[setting].checked) {
-        element.textContent = channel.labels.off;
+        showStatus(element, channel.labels.off, 'off');
         continue;
       }
       const tabPrefix = `${channel.prefix}${tabId}.`;
       const phases = Object.entries(stored).filter(([key]) => key.startsWith(tabPrefix)).map(([, phase]) => phase);
       const phase = SonaStatus.summarise(channel, phases);
-      element.textContent = channel.labels[phase] ?? noCallTab;
+      showStatus(element, channel.labels[phase] ?? noCallTab, phase ? toneFor(phase) : 'idle');
     }
   } catch (_error) {
-    for (const { element } of statusLines) element.textContent = statusUnavailable;
+    for (const { element } of statusLines) showStatus(element, statusUnavailable, 'warning');
   }
 }
 
 for (const [key, input] of Object.entries(switches)) {
   input.addEventListener('change', async () => {
     const line = statusLines.find(item => item.setting === key);
-    if (line) line.element.textContent = input.checked ? line.channel.labels.starting : line.channel.labels.off;
+    if (line) {
+      if (input.checked) showStatus(line.element, line.channel.labels.starting, 'pending');
+      else showStatus(line.element, line.channel.labels.off, 'off');
+    }
     try {
       await SonaSettings.save(currentSettings());
       await refreshStatus();
     } catch (error) {
       input.checked = !input.checked;
-      statusLines[0].element.textContent = `Could not save setting: ${error.message}`;
+      showStatus(statusLines[0].element, `Could not save setting: ${error.message}`, 'warning');
     }
   });
 }
