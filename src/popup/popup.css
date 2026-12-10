@@ -1,0 +1,50 @@
+:root {
+  color-scheme: light;
+  --sona-pink: #d00062;
+  --sona-pink-soft: #fde7f1;
+  --ink: #1f1f23;
+  --muted: #6b6b73;
+  --line: #ececf0;
+  --track: #d4d4da;
+  --white: #fff;
+  /* Status dot colors, chosen by the tone popup.js puts on each status line. */
+  --tone-active: #16a34a;
+  --tone-warning: #d97706;
+  --tone-pending: var(--sona-pink);
+  --tone-idle: #a1a1aa;
+}
+* { box-sizing: border-box; }
+body { width: 320px; margin: 0; background: var(--white); color: var(--ink); font: 13px/1.45 system-ui, -apple-system, sans-serif; }
+
+header { padding: 16px 20px 14px; background: var(--sona-pink); color: var(--white); }
+h1 { margin: 0; font-size: 18px; line-height: 1.2; letter-spacing: .01em; }
+header p { margin: 2px 0 0; font-size: 12px; opacity: .85; }
+
+main { padding: 4px 20px; }
+.setting { padding: 14px 0; }
+.setting + .setting { border-top: 1px solid var(--line); }
+
+label { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
+.badge { padding: 1px 6px; border-radius: 99px; background: var(--sona-pink-soft); color: var(--sona-pink); font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.note { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+
+/* Switch: grey track when off, pink when on. */
+input { appearance: none; flex: none; width: 36px; height: 20px; margin: 0; border-radius: 99px; background: var(--track); cursor: pointer; position: relative; transition: background .15s ease; }
+input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--white); box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform .15s ease; }
+input:checked { background: var(--sona-pink); }
+input:checked::after { transform: translateX(16px); }
+input:focus-visible { outline: 2px solid var(--sona-pink); outline-offset: 2px; }
+
+/* Live status under a setting, with a dot colored by its tone. */
+.status { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; padding: 6px 10px; border-radius: 8px; background: #f6f6f8; font-size: 12px; font-weight: 500; }
+.status::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone-idle); }
+.status[data-tone="active"]::before { background: var(--tone-active); }
+.status[data-tone="warning"]::before { background: var(--tone-warning); }
+.status[data-tone="pending"]::before { background: var(--tone-pending); animation: pulse 1.2s ease-in-out infinite; }
+.status[data-tone="warning"] { background: #fef6e7; }
+.status[data-tone="off"] { display: none; } /* the switch already says it is off */
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .status::before { animation: none !important; } }
+
+footer { padding: 10px 20px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }

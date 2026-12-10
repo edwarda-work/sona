@@ -1,10 +1,10 @@
 {
   "name": "sona",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test tests/*.test.cjs"
+    "test": "node --test tests/unit/*.test.cjs"
   }
 }
