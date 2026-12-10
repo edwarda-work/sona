@@ -10,6 +10,7 @@ const paths = Object.freeze({
   voiceFilter: 'content/main/voice-filter.js',
   outgoing: 'content/main/outgoing-audio.js',
   incoming: 'content/main/incoming-audio.js',
+  callSites: 'content/main/call-sites.js',
   xcally: 'content/main/xcally-popup-closer.js',
   bridge: 'content/isolated/bridge.js',
   serviceWorker: 'background/service-worker.js',

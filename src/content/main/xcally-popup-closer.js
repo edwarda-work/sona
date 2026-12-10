@@ -1,4 +1,6 @@
 // MAIN world: automatically close the corresponding XCALLY customer popup tab when a call ends.
+// Needs call-sites.js loaded first. Customer phone numbers and tab labels are
+// used only for matching inside this frame: never logged, never sent to another frame.
 (() => {
   const CLOSE_BUTTON_SELECTOR = [
     'button[aria-label="close"][ng-click*="closeTab"]',
@@ -185,15 +187,11 @@
       activeCall.directButtons.add(button);
       console.info('[Sona XCALLY] Popup tab detected and linked to active call:', {
         callId: activeCall.id,
-        label: meta.label || 'unknown',
-        phone: meta.phone,
         isActive: meta.isActive
       });
     } else if (!markPreExisting) {
       unclaimedButtons.add(button);
       console.info('[Sona XCALLY] Popup tab detected (awaiting call connection):', {
-        label: meta.label || 'unknown',
-        phone: meta.phone,
         isActive: meta.isActive
       });
     }
@@ -267,13 +265,23 @@
     observer.observe(root, { childList: true, subtree: true });
   }
 
-  function notifyTopFrame(type, detail) {
+  // Only identifiers cross frames; phone numbers and labels stay in this frame.
+  function frameDetail(call, reason) {
+    return {
+      callId: typeof call.id === 'number' || typeof call.id === 'string' ? call.id : null,
+      reason: String(reason).slice(0, 100),
+      tabId: call.tabId
+    };
+  }
+
+  function notifyTopFrame(type, call, reason) {
+    if (window.top === window) return;
+    const target = SonaCallSites.topOrigin();
+    if (!SonaCallSites.isTrustedOrigin(target)) return; // never announce calls to an unknown embedder
     try {
-      if (window.top && window.top !== window) {
-        window.top.postMessage({ source: 'sona-xcally', type, detail }, '*');
-      }
+      window.top.postMessage({ source: 'sona-xcally', type, detail: frameDetail(call, reason) }, target);
     } catch (_error) {
-      // Ignore cross-origin frame restrictions.
+      // The top frame navigated away between the check and the post.
     }
   }
 
@@ -341,13 +349,7 @@
       reason,
       hasRingingPopup: Boolean(call.ringingButton)
     });
-    notifyTopFrame('call-started', {
-      callId: call.id,
-      reason,
-      phone: call.phone,
-      tabId: call.tabId,
-      label: call.label
-    });
+    notifyTopFrame('call-started', call, reason);
     return call;
   }
 
@@ -412,9 +414,6 @@
     console.info('[Sona XCALLY] Clicking close button for customer popup:', {
       callId,
       reason,
-      label: meta.label || 'unknown',
-      phone: meta.phone,
-      tabId: meta.tabId,
       isActive: meta.isActive
     });
     button.click();
@@ -520,13 +519,7 @@
     if (activeCall === call) activeCall = null;
 
     console.info('[Sona XCALLY] Call ended:', { callId: call.id, reason });
-    notifyTopFrame('call-ended', {
-      callId: call.id,
-      reason,
-      phone: call.phone,
-      tabId: call.tabId,
-      label: call.label
-    });
+    notifyTopFrame('call-ended', call, reason);
     return closePopupForCall(call, reason, criteria);
   }
 
@@ -819,17 +812,23 @@
     closePopupForCall(activeCall, detail.reason || 'sona-close-xcally-popup', detail);
   });
 
+  // Subframes (the softphone) announce calls to the top frame (the tab bar).
+  // Accept only call-site frames nested in this window, and only identifiers.
   window.addEventListener('message', event => {
     if (event.source === window) return;
     const data = event.data;
     if (!data || data.source !== 'sona-xcally') return;
+    if (!SonaCallSites.isTrustedOrigin(event.origin) || !SonaCallSites.isDescendantFrame(event.source)) return;
+    const raw = data.detail && typeof data.detail === 'object' ? data.detail : {};
+    const reason = typeof raw.reason === 'string' ? raw.reason.slice(0, 100) : null;
+    const criteria = { tabId: typeof raw.tabId === 'string' || typeof raw.tabId === 'number' ? String(raw.tabId) : null };
     if (data.type === 'call-started') {
-      startCall(data.detail?.reason || 'subframe-call-started', data.detail || {});
+      startCall(reason || 'subframe-call-started', criteria);
     } else if (data.type === 'call-ended') {
       if (activeCall && !activeCall.ended) {
-        endCall(activeCall, data.detail?.reason || 'subframe-call-ended', data.detail || {});
+        endCall(activeCall, reason || 'subframe-call-ended', criteria);
       } else {
-        closePopupForCall(null, data.detail?.reason || 'subframe-call-ended', data.detail || {});
+        closePopupForCall(null, reason || 'subframe-call-ended', criteria);
       }
     }
   });

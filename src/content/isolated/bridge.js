@@ -4,13 +4,17 @@
 // packaged asset location cross into the page.
 // Needs shared/settings.js and shared/status-phases.js loaded first.
 (() => {
+  const callSites = chrome.runtime.getManifest().content_scripts[0].matches;
+
   function publish(settings) {
     window.dispatchEvent(new CustomEvent('sona-audio-config', {
       detail: {
         enabled: settings.noiseSuppression,
         autoClosePopup: settings.autoClosePopup,
         incomingEnabled: settings.incomingClarity,
-        baseUrl: chrome.runtime.getURL('/')
+        baseUrl: chrome.runtime.getURL('/'),
+        // Lets MAIN-world code tell call-site frames from other embedded frames.
+        callSites
       }
     }));
   }

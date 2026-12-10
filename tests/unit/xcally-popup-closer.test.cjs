@@ -4,9 +4,10 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { bundle, read, abs, BASE_URL } = require('../helpers/sources.cjs');
-const closerCode = read('content/main/xcally-popup-closer.js');
-const withSuppression = bundle('audioRuntime', 'voiceFilter', 'outgoing', 'xcally');
+const { bundle, read, BASE_URL } = require('../helpers/sources.cjs');
+const CALL_SITES = JSON.parse(read('manifest.json')).content_scripts[0].matches;
+const closerCode = bundle('callSites', 'xcally');
+const withSuppression = bundle('audioRuntime', 'voiceFilter', 'outgoing', 'callSites', 'xcally');
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function createEnvironment({ autoClosePopup = true, noiseSuppression = true, includeNoiseSuppression = true } = {}) {
@@ -285,7 +286,7 @@ function createEnvironment({ autoClosePopup = true, noiseSuppression = true, inc
 
   const baseUrl = BASE_URL;
   window.dispatchEvent(new CustomEvent('sona-audio-config', {
-    detail: { enabled: noiseSuppression, autoClosePopup, baseUrl }
+    detail: { enabled: noiseSuppression, autoClosePopup, baseUrl, callSites: CALL_SITES }
   }));
 
   return {
@@ -530,3 +531,80 @@ test('closes a single open customer popup tab even if opened before call start',
   assert.equal(singleTab.button.clicked, 1, 'Single open popup tab should close when call ends');
 });
 
+
+// --- Cross-frame messages -------------------------------------------------
+
+function frameMessage(env, { origin, source, type = 'call-ended', detail = {} }) {
+  const event = new Event('message');
+  event.data = { source: 'sona-xcally', type, detail };
+  event.origin = origin;
+  event.source = source;
+  env.window.dispatchEvent(event);
+}
+
+test('ignores call-ended messages from a frame that is not a call site', () => {
+  const env = createEnvironment();
+  const { tabItem, button } = env.createPopupTab({ phone: '233245453445' });
+  env.body.appendChild(tabItem);
+  frameMessage(env, { origin: 'https://ads.example.com', source: { parent: env.window }, detail: { label: '2' } });
+  assert.equal(button.clicked, 0);
+});
+
+test('ignores call-site messages from a window that is not nested in this one', () => {
+  const env = createEnvironment();
+  const { tabItem, button } = env.createPopupTab({ phone: '233245453445' });
+  env.body.appendChild(tabItem);
+  const otherTop = {};
+  otherTop.parent = otherTop;
+  frameMessage(env, { origin: 'https://52.49.51.30', source: { parent: otherTop } });
+  assert.equal(button.clicked, 0);
+});
+
+test('closes the popup when a nested call-site frame reports the call ended', () => {
+  const env = createEnvironment();
+  const { tabItem, button } = env.createPopupTab({ phone: '233245453445' });
+  env.body.appendChild(tabItem);
+  frameMessage(env, { origin: 'https://52.49.51.30', source: { parent: { parent: env.window } } });
+  assert.equal(button.clicked, 1);
+});
+
+test('a label sent by another frame cannot select which popup closes', () => {
+  const env = createEnvironment();
+  const keep = env.createPopupTab({ phone: '233244441268' });
+  const other = env.createPopupTab({ phone: '233245453445' });
+  env.body.appendChild(keep.tabItem);
+  env.body.appendChild(other.tabItem);
+  frameMessage(env, { origin: 'https://52.49.51.30', source: { parent: env.window }, detail: { label: '2332', phone: '233244441268' } });
+  assert.equal(keep.button.clicked + other.button.clicked, 0, 'two unrelated tabs must both stay open');
+});
+
+test('a call-site subframe tells the top frame about calls without customer details', async () => {
+  const env = createEnvironment();
+  const posted = [];
+  env.window.top = { postMessage: (message, target) => posted.push({ message, target }) };
+  env.window.location.ancestorOrigins = ['https://52.49.51.30'];
+  env.window.dispatchEvent(new env.CustomEvent('sona-call-started', { detail: { phone: '233245453445', label: 'Ama 233245453445' } }));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].target, 'https://52.49.51.30');
+  assert.doesNotMatch(JSON.stringify(posted[0].message), /233245453445|Ama/);
+});
+
+test('a subframe embedded by an unknown site announces nothing', () => {
+  const env = createEnvironment();
+  const posted = [];
+  env.window.top = { postMessage: (message, target) => posted.push({ message, target }) };
+  env.window.location.ancestorOrigins = ['https://evil.example.com'];
+  env.window.dispatchEvent(new env.CustomEvent('sona-call-started', { detail: {} }));
+  assert.equal(posted.length, 0);
+});
+
+test('never writes customer phone numbers or tab labels to the console', async () => {
+  const env = createEnvironment();
+  const stream = await env.navigator.mediaDevices.getUserMedia({ audio: true });
+  const pc = new env.PeerConnection();
+  pc.addTrack(stream.getAudioTracks()[0], stream);
+  const { tabItem } = env.createPopupTab({ phone: '233245453445' });
+  env.body.appendChild(tabItem);
+  pc.close();
+  assert.doesNotMatch([...env.logs, ...env.warnings].join('\n'), /233245453445/);
+});

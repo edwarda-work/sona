@@ -34,6 +34,7 @@
         "content/main/audio-runtime.js",
         "content/main/voice-filter.js",
         "content/main/outgoing-audio.js",
+        "content/main/call-sites.js",
         "content/main/xcally-popup-closer.js",
         "content/main/incoming-audio.js"
       ],
